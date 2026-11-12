@@ -139,3 +139,43 @@ main                       solo entregas / hitos, siempre funcional
   `dev-tpf` → `main` se listan los `Closes #N` pendientes.
 - Commits: título corto en imperativo que diga qué cambia (`Add uart_rx FSM`,
   `Agrega generador de inmediatos`). Un commit por cambio lógico.
+
+---
+
+## 2. UART: Velocidad de comunicación (Baud Rate) y reloj
+
+### 2.1 Elección de 115200 baud
+
+- **Qué se decidió:** Usar un baud rate de **115200 baud** (8N1, sobremuestreo 16x) para la UART con el clock de 100 MHz de la Basys 3 (`CLK_FREQ = 100000000`, `BAUD_RATE = 115200`, `OVERSAMPLE = 16`).
+- **Por qué:** En TP2 se usó 19200 baud porque la transferencia era de 2 bytes esporádicos. En el TP Final la Debug Unit transmite volcados completos (32 registros de 32 bits, latches de las etapas del pipeline y memoria) tanto en ejecución paso a paso como al finalizar. A 19200 baud cada volcado introduciría una latencia perceptible; 115200 baud multiplica la velocidad por 6 y es soportado nativamente por el puente USB-serie de la Basys 3 y la PC.
+
+### 2.2 Cálculo del divisor y error por truncado
+
+En [`baud_rate_generator.v`](../rtl/baud_rate_generator.v), el divisor entero se calcula como:
+
+$$\text{BAUD\_DIV} = \frac{f_{\text{clk}}}{\text{BAUD\_RATE} \times \text{OVERSAMPLE}}$$
+
+1. **Divisor ideal:**
+   $$N_{\text{ideal}} = \frac{100.000.000}{115.200 \times 16} = \frac{100.000.000}{1.843.200} \approx 54,25347$$
+
+2. **Divisor entero en hardware:**
+   Al ser división entera en Verilog (`localparam integer BAUD_DIV = ...`), el valor se trunca a:
+   $$N = 54$$
+   (Genera un contador de `BAUD_DIV_WIDTH = $clog2(54) = 6` bits, contando de 0 a 53).
+
+3. **Baud rate real resultante:**
+   $$\text{Baud}_{\text{real}} = \frac{100.000.000}{54 \times 16} = \frac{100.000.000}{864} \approx 115.740,74\text{ baud}$$
+
+4. **Error porcentual relativo:**
+   $$\text{Error} = \frac{115.740,74 - 115.200}{115.200} \times 100\% \approx +0,47\%$$
+
+### 2.3 Justificación de tolerancia
+
+- La tolerancia estándar admisible para comunicaciones UART asincrónicas (8N1: 1 bit start, 8 datos, 1 stop) es de aproximadamente **$\pm 2\%$ a $\pm 3\%$**.
+- Como el receptor se resincroniza en el flanco de bajada del bit de *Start*, el peor caso de desvío temporal acumulado ocurre en el muestreo del bit de *Stop* ($9,5$ periodos de bit):
+  $$\text{Deriva acumulada} = 9,5 \times 0,47\% \approx 4,46\% \text{ de un bit}$$
+  Dado que el muestreo de cada bit se realiza en su punto medio (con un margen de tolerancia de $\pm 50\%$), una deriva del $4,5\%$ garantiza un enlace completamente robusto y sin errores de recepción.
+
+> [!NOTE]
+> Si en la Fase 7 se incorpora un *Clock Wizard* que modifique la frecuencia de reloj del sistema (ej. para relajar timing del pipeline), se deberá recalcular este divisor y verificar que el error se mantenga dentro del margen admisible.
+
