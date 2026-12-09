@@ -179,3 +179,76 @@ $$\text{BAUD\_DIV} = \frac{f_{\text{clk}}}{\text{BAUD\_RATE} \times \text{OVERSA
 > [!NOTE]
 > Si en la Fase 7 se incorpora un *Clock Wizard* que modifique la frecuencia de reloj del sistema (ej. para relajar timing del pipeline), se deberá recalcular este divisor y verificar que el error se mantenga dentro del margen admisible.
 
+
+### 2.4 Sincronizador de `rx` en un módulo propio
+
+- **Qué se decidió:** El par de flip-flops con `ASYNC_REG` que en TP2 estaba
+  escrito dentro de `top.v` pasa a [`sync_2ff.v`](../rtl/sync_2ff.v) (con su
+  testbench `sim/tb_sync_2ff.v`). El top del TP final lo instancia entre el pin
+  `rx` y `uart_rx`.
+- **Por qué:** Copiando solo `uart_rx.v` el sincronizador se perdía sin que
+  nada fallara en simulación (en simulación no hay metaestabilidad). Como
+  módulo propio no se puede olvidar y se puede reutilizar para cualquier otra
+  entrada asincrónica (botones). Arranca en 1 en reset para no simular un
+  *start bit*.
+
+### 2.5 Sin FIFO en la salida: la Debug Unit espera la bandera
+
+- **Qué se decidió:** `interface_tx` queda como está (buffer de un solo byte).
+  La Debug Unit manda un byte con `o_wr` solo cuando `i_tx_full = 0` y espera
+  a que se libere para mandar el siguiente.
+- **Por qué:**
+  - Un FIFO **no hace más rápido el volcado**: el cuello de botella es la línea
+    serie (10 bits × 8,64 µs ≈ 86,4 µs por byte a 115200, unos 11,5 KB/s). Con
+    un buffer de un byte, entre el `tx_done` de un byte y el *start bit* del
+    siguiente pasan unos pocos ciclos de clock, contra 8640 ciclos que dura el
+    byte: la línea queda ocupada prácticamente todo el tiempo.
+  - Lo único que daría un FIFO es liberar a la Debug Unit mientras se
+    transmite, y no tiene nada más que hacer: durante el volcado el pipeline
+    está congelado (regla 3 del modelo comando → respuesta en `PLAN.md`).
+  - Menos hardware y menos casos para verificar (FIFO lleno/vacío, BRAM o
+    registros).
+- **Cuándo revisarlo:** si más adelante la Debug Unit necesitara responder un
+  comando mientras transmite, o si el volcado se armara en ráfagas desde una
+  memoria con latencia.
+
+### 2.6 Qué se reutiliza del TP2 y qué se toma como base
+
+| Módulo (TP2)          | Decisión                    | Motivo                                                                 |
+| --------------------- | --------------------------- | ---------------------------------------------------------------------- |
+| `uart_rx`, `uart_tx`  | Reutilizar tal cual         | Probados; los testbenches pasan en `TP-FINAL/sim/`                     |
+| `interface_rx`/`_tx`  | Reutilizar tal cual         | Idem; sin FIFO (§2.5)                                                  |
+| `baud_rate_generator` | Reutilizar, 115200 por defecto | §2.1–2.3                                                            |
+| sincronizador en `top`| Extraer a `sync_2ff`        | §2.4                                                                   |
+| `loader_uart`         | Base para la Debug Unit     | Ver abajo; no se copia a `TP-FINAL/rtl/`                               |
+| `result_sender`       | Base para la Debug Unit     | Ver abajo; no se copia a `TP-FINAL/rtl/`                               |
+| `top`, `ALU`, `reg_bank`, `load_ctrl`, `debounce` | No se copian | Son del TP2 (switches, ALU de MIPS); la ALU de RISC-V se adapta en su propia issue desde `TP2/rtl/ALU.v` |
+
+Los módulos reutilizados **mantienen sus nombres de TP2** (`D_BIT`, `in_rx`,
+`tx_start`, etc.) porque se usan sin cambios (§1.1).
+
+**Qué se toma de `loader_uart` (lado recepción):**
+
+- El handshake con `interface_rx`: esperar `i_rx_empty = 0`, usar `i_r_data`
+  y pulsar `o_rd` en ese mismo ciclo para liberar el buffer.
+- El esquema "primer byte = comando, siguientes = datos" (`WAIT_CMD` →
+  `WAIT_VALUE`), que se generaliza a comandos con una cantidad de bytes de
+  argumento que depende del comando (ej. carga de programa).
+
+**Qué se toma de `result_sender` (lado transmisión):**
+
+- El handshake con `interface_tx`: `o_wr = !i_tx_full` en la lógica de salida
+  y avance de estado en el mismo ciclo en que se escribe, así cada byte se
+  envía exactamente una vez.
+- La idea de la "foto": los datos a enviar quedan fijos mientras dura el
+  envío. En el TP final esto lo garantiza el pipeline congelado.
+- La secuencia fija `SEND_RESULT` → `SEND_STATUS` se reemplaza por **un único
+  estado de envío con contadores** (byte dentro de la palabra e índice de
+  registro / latch / dirección de memoria) para recorrer el volcado en el
+  orden fijo de `docs/protocolo.md`.
+
+**Qué no se toma:** el disparo "cuando cambia el resultado" de
+`result_sender` (modelo a demanda) y las salidas atadas a la ALU de
+`loader_uart` (`o_enb_reg_A`/`_B`/`_OP`).
+
+De ambos se mantiene la FSM en 3 bloques de §1.3.
