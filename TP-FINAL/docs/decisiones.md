@@ -252,3 +252,46 @@ Los módulos reutilizados **mantienen sus nombres de TP2** (`D_BIT`, `in_rx`,
 `loader_uart` (`o_enb_reg_A`/`_B`/`_OP`).
 
 De ambos se mantiene la FSM en 3 bloques de §1.3.
+
+---
+
+## 3. Pipeline
+
+### 3.1 Condición de salto: comparador dedicado, sin Zero en la ALU
+
+- **Qué se decidió:** `beq` y `bne` se resuelven con un comparador de igualdad
+  propio (`eq = (rs1 == rs2)`), separado de la ALU. La ALU **no** tiene salida
+  `o_zero`. El comparador toma los operandos **después** de los muxes de
+  forwarding, como en el diagrama de `PLAN.md`.
+
+  ```verilog
+  assign eq          = (rs1_fwd == rs2_fwd);
+  assign take_branch = (is_beq & eq) | (is_bne & ~eq);
+  assign pc_src      = take_branch | is_jal | is_jalr;
+  ```
+
+- **Alternativa descartada:** el datapath de Patterson & Hennessy resta los
+  operandos en la ALU y usa `Zero = (resultado == 0)`. Es correcto y ahorra el
+  comparador, porque en un `beq` la ALU está libre. Tampoco es un requisito
+  de RISC-V, que no define registro de flags: solo pide saltar según
+  `rs1 == rs2`.
+- **Por qué:**
+  - **Camino más corto.** Con Zero, la condición recorre en serie forwarding →
+    resta (cadena de carry de 32 bits) → mux de la ALU → detección de cero →
+    mux del PC. Con el comparador se evitan la resta y el mux de la ALU. Es una
+    expectativa de diseño: se verifica con el reporte de timing de Vivado al
+    analizar el camino crítico (consigna, §8).
+  - **No ata los saltos a EX.** Si se adelantan a ID para bajar la penalidad de
+    2 ciclos a 1, el comparador se puede mover; el Zero no, porque la ALU está
+    en EX. Dónde se resuelven los saltos sigue abierto.
+  - **Separa responsabilidades.** La ALU control no necesita un caso para los
+    branches, y el comparador se prueba solo.
+- **Costo:** un comparador de igualdad de 32 bits, chico frente al resto del
+  datapath.
+- **Consecuencias:**
+  - En `beq`/`bne` el resultado de la ALU no se usa: la unidad de control tiene
+    que dejar en 0 la escritura de registros y de memoria.
+  - El destino del salto se calcula aparte de la condición: `PC + imm` para
+    `beq`, `bne` y `jal`, y `(rs1 + imm)` con el bit 0 en 0 para `jalr`.
+- **Cuándo revisarlo:** si se agregan `blt`, `bge`, `bltu` o `bgeu` (fuera de la
+  consigna), que necesitan comparar por menor además de por igualdad.
