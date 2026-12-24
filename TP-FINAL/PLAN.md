@@ -237,10 +237,10 @@ Objetivo: decidir, módulo por módulo, si se reutiliza tal cual, se adapta o se
 
 - [x] `baud_rate_generator` es parametrizable (`CLK_FREQ`, `BAUD_RATE`)
 - [x] El sincronizador de `rx` (2 FF con `ASYNC_REG`) existe, pero está en `top.v`: **moverlo** o copiarlo al top del TP final
-- [ ] Decidir velocidad: hoy es 19200. A 115200 con 100 MHz el divisor da 54,25 → se trunca a 54 (~0,5 % de error, aceptable). Recalcular cuando cambie el clock en la Fase 7
-- [ ] `uart_rx`, `uart_tx`, `interface_rx`, `interface_tx`: reutilizar tal cual, verificando que sus testbenches pasen
-- [ ] `interface_tx` guarda un solo byte: evaluar si hace falta un **FIFO** para enviar registros + latches + memoria sin trabar a la Debug Unit
-- [ ] `loader_uart` y `result_sender` se reemplazan por la **Debug Unit**, pero su estructura de FSM (comando + valor, envío de bytes con bandera de ocupado) sirve de base. Ojo: `result_sender` envía "cuando cambia" la ALU; ese comportamiento no se mantiene (ver modelo comando → respuesta)
+- [x] Decidir velocidad: hoy es 19200. A 115200 con 100 MHz el divisor da 54,25 → se trunca a 54 (+0,47 % de error, aceptable). Registrado en `docs/decisiones.md` §2. Recalcular cuando cambie el clock en la Fase 7
+- [x] `uart_rx`, `uart_tx`, `interface_rx`, `interface_tx`: reutilizar tal cual, verificando que sus testbenches pasen. Copiados a `TP-FINAL/rtl/` con sus testbenches en `TP-FINAL/sim/`; el sincronizador quedó en `sync_2ff.v` (`docs/decisiones.md` §2.4)
+- [x] `interface_tx` guarda un solo byte: evaluar si hace falta un **FIFO** para enviar registros + latches + memoria sin trabar a la Debug Unit. **No:** la Debug Unit espera la bandera (`docs/decisiones.md` §2.5)
+- [x] `loader_uart` y `result_sender` se reemplazan por la **Debug Unit**, pero su estructura de FSM (comando + valor, envío de bytes con bandera de ocupado) sirve de base. Ojo: `result_sender` envía "cuando cambia" la ALU; ese comportamiento no se mantiene (ver modelo comando → respuesta). Detalle en `docs/decisiones.md` §2.6
 - [ ] GUI del TP2 (`TP2/gui/`): reutilizar `serial_link.py`, la idea de `protocol.py` y el `mock_fpga.py` para probar la interfaz sin placa
 
 ### General
@@ -251,6 +251,8 @@ Objetivo: decidir, módulo por módulo, si se reutiliza tal cual, se adapta o se
 - [ ] Registrar resultado en `docs/decisiones.md`: **reutilizar / adaptar / reescribir**, con el motivo
 
 ## Fase 2 — Diseño en papel (semana 2)
+
+> Referencia: [guía de instrucciones y componentes del datapath](docs/guia-instrucciones-datapath.md) (señales de control por instrucción, qué registros lee cada una para forwarding y riesgos).
 
 - [ ] **A+B** Cerrar el diagrama en bloques de arriba (decisiones abiertas incluidas)
 - [ ] **A+B** Definir contenido de cada latch (IF/ID, ID/EX, EX/MEM, MEM/WB)
@@ -263,6 +265,8 @@ Objetivo: decidir, módulo por módulo, si se reutiliza tal cual, se adapta o se
 - [ ] **A+B** Responder preguntas de reprogramación: ¿vaciar memoria de datos, registros, pipeline, memoria de programa?
 
 ## Fase 3 — Pipeline (semanas 3–5) · paralelo con Fase 4
+
+> Referencia: [guía de instrucciones y componentes del datapath](docs/guia-instrucciones-datapath.md) (señales de control por instrucción, componentes de cada etapa y checklist).
 
 Cada módulo con su testbench antes de integrar.
 
