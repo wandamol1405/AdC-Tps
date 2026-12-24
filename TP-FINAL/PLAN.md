@@ -252,6 +252,8 @@ Objetivo: decidir, módulo por módulo, si se reutiliza tal cual, se adapta o se
 
 ## Fase 2 — Diseño en papel (semana 2)
 
+> Referencia: [guía de instrucciones y componentes del datapath](docs/guia-instrucciones-datapath.md) (señales de control por instrucción, qué registros lee cada una para forwarding y riesgos).
+
 - [ ] **A+B** Cerrar el diagrama en bloques de arriba (decisiones abiertas incluidas)
 - [ ] **A+B** Definir contenido de cada latch (IF/ID, ID/EX, EX/MEM, MEM/WB)
 - [ ] **A+B** Estrategia de riesgos: forwarding, detección de load-use (stall), saltos (flush) y riesgo WB → ID en el banco de registros
@@ -263,6 +265,8 @@ Objetivo: decidir, módulo por módulo, si se reutiliza tal cual, se adapta o se
 - [ ] **A+B** Responder preguntas de reprogramación: ¿vaciar memoria de datos, registros, pipeline, memoria de programa?
 
 ## Fase 3 — Pipeline (semanas 3–5) · paralelo con Fase 4
+
+> Referencia: [guía de instrucciones y componentes del datapath](docs/guia-instrucciones-datapath.md) (señales de control por instrucción, componentes de cada etapa y checklist).
 
 Cada módulo con su testbench antes de integrar.
 
