@@ -283,7 +283,7 @@ De ambos se mantiene la FSM en 3 bloques de §1.3.
     analizar el camino crítico (consigna, §8).
   - **No ata los saltos a EX.** Si se adelantan a ID para bajar la penalidad de
     2 ciclos a 1, el comparador se puede mover; el Zero no, porque la ALU está
-    en EX. Dónde se resuelven los saltos sigue abierto.
+    en EX. Al final se decidió resolverlos en EX (§3.2).
   - **Separa responsabilidades.** La ALU control no necesita un caso para los
     branches, y el comparador se prueba solo.
 - **Costo:** un comparador de igualdad de 32 bits, chico frente al resto del
@@ -295,3 +295,161 @@ De ambos se mantiene la FSM en 3 bloques de §1.3.
     `beq`, `bne` y `jal`, y `(rs1 + imm)` con el bit 0 en 0 para `jalr`.
 - **Cuándo revisarlo:** si se agregan `blt`, `bge`, `bltu` o `bgeu` (fuera de la
   consigna), que necesitan comparar por menor además de por igualdad.
+
+### 3.2 Los saltos se resuelven en EX
+
+- **Qué se decidió:** `beq`, `bne`, `jal` y `jalr` se resuelven los cuatro en
+  EX. Mientras tanto IF sigue buscando `PC + 4`, como si el salto no se tomara
+  (predicción "no tomado"). Si en EX resulta que el salto se toma, el PC carga
+  el destino y se hace flush de IF/ID e ID/EX.
+- **Penalidad:** 2 ciclos por cada salto **tomado** (las 2 instrucciones que
+  entraron detrás) y 0 ciclos si no se toma. `jal` y `jalr` siempre saltan, así
+  que siempre cuestan 2 ciclos.
+- **Alternativa descartada:** resolverlos en ID, con 1 ciclo de penalidad.
+- **Por qué:**
+  - **El ciclo que se gana se pierde en esperas.** En ID los operandos todavía
+    pueden no estar listos, así que hace falta un segundo juego de muxes de
+    forwarding hacia ID y stalls nuevos: 1 ciclo si la instrucción anterior
+    escribe el registro que compara el salto y 2 ciclos si es un load. Es
+    justo el caso típico de un loop:
+
+    ```
+    loop: addi x1, x1, -1
+          bne  x1, x0, loop   # en ID, x1 se está calculando en EX → stall
+    ```
+
+  - **Camino crítico.** En ID, leer el banco de registros, pasar por el
+    forwarding, comparar 32 bits y elegir el PC quedaría todo en un ciclo. Es
+    lo contrario de lo que busca el comparador dedicado (§3.1).
+  - **`jalr` necesita `rs1 + imm` con el `rs1` ya adelantado.** En EX eso lo
+    hace la ALU, igual que la dirección de un `lw`. En ID haría falta otro
+    sumador y otro forwarding solo para `jalr`.
+  - **Un solo lugar.** Con los cuatro saltos en EX hay una sola fuente de
+    flush. Resolver solo `jal` en ID (no lee registros) ahorraría 1 ciclo por
+    `jal`, pero un salto en EX y un `jal` en ID podrían querer cambiar el PC en
+    el mismo ciclo, y habría que definir cuál gana.
+- **Consecuencias:**
+  - El selector del mux del PC sale de EX:
+    `pc_src = take_branch | is_jal | is_jalr` (§3.1).
+  - Un load seguido de un salto que usa el registro cargado no necesita nada
+    nuevo: lo cubre el stall de load-use de siempre (1 ciclo) y después el
+    forwarding desde MEM/WB. La unidad de riesgos tiene que contar como
+    lecturas el `rs1` y el `rs2` de `beq`/`bne` y el `rs1` de `jalr`.
+  - El flush tiene prioridad sobre el stall de load-use y sobre el HALT (§3.3):
+    lo que está en IF e ID detrás de un salto tomado se descarta siempre.
+- **Cuándo revisarlo:** si con el pipeline andando se quiere bajar la
+  penalidad. El comparador ya es un módulo aparte (§3.1), así que moverlo a ID
+  es un cambio localizado.
+
+### 3.3 HALT: se detecta en ID y el programa termina cuando llega a WB
+
+- **Qué se decidió:**
+  1. La unidad de control reconoce el HALT en ID (la codificación se elige en
+     otra issue; este mecanismo sirve para cualquiera).
+  2. Cuando el HALT pasa de ID a EX se pone en 1 un flip-flop `halted`. A
+     partir de ahí el PC queda congelado e IF/ID carga burbujas (NOP): detrás
+     del HALT no entra ninguna instrucción. La Debug Unit lo lee para pasar de
+     CONTINUO a VACIADO.
+  3. El HALT sigue viajando como una instrucción más (EX → MEM → WB), con
+     RegWrite y MemWrite en 0. Las instrucciones que van adelante terminan
+     normalmente.
+  4. Cuando el HALT llega a MEM/WB, todas las anteriores ya escribieron su
+     resultado: el pipeline está vacío. Se pone en 1 un segundo flip-flop,
+     `o_halt`, que va a la Debug Unit (pasa de VACIADO a VOLCADO).
+  5. Los dos flip-flops quedan en 1 hasta el reset del pipeline (después de
+     cargar un programa).
+- **La trampa: un HALT en el camino equivocado.** Con los saltos en EX (§3.2),
+  la instrucción que sigue a un salto ya está en ID cuando el salto se
+  resuelve:
+
+  ```
+  loop: addi x1, x1, -1
+        bne  x1, x0, loop   # en EX: se toma
+        halt                # en ID en ese mismo ciclo: hay que descartarlo
+  ```
+
+  Por eso el HALT en ID cuenta solo si en ese ciclo no hay flush ni stall:
+  `halt_accept = is_halt_id & ~flush & ~stall`. Con stall el HALT se queda en
+  ID y se acepta en el ciclo en que sale. Prioridad: flush > stall > HALT.
+- **Alternativa descartada:** detectarlo recién en WB. El PC seguiría
+  avanzando y entrarían 3 instrucciones de después del HALT. Cuando el HALT
+  llega a WB, la de MEM ya escribió la memoria si es un store: código que no
+  tenía que ejecutarse dejaría efectos. Habría que borrarlas o pedir NOPs
+  después del HALT en cada programa.
+- **Por qué:**
+  - Cumple lo que pide la consigna: el pipeline queda vacío al terminar, en
+    modo continuo y en paso a paso.
+  - `o_halt` se activa en el ciclo exacto en que todo terminó, sin
+    contadores en la Debug Unit.
+  - Que las dos banderas queden fijas en 1 hace que la Debug Unit no tenga que
+    verlas en un ciclo exacto. Un nuevo comando de ejecutar o de paso después
+    del final no hace nada: el PC sigue congelado.
+- **Costo:** 2 flip-flops y la condición `halt_accept` en la lógica de stall.
+- **Consecuencias:**
+  - En paso a paso los ciclos siguen hasta que el HALT llega a WB. El volcado
+    puede incluir `o_halt` para que la interfaz muestre "programa terminado".
+  - La lógica de stall/flush de IF/ID y del PC se define junto con la estrategia
+    de riesgos, con esta prioridad.
+  - Si se elige HALT = `0x00000000` (la palabra toda en cero no es una
+    instrucción válida de RISC-V), la memoria que no se cargó vale HALT y un
+    programa que se queda sin instrucciones se frena solo. Queda como idea para
+    la elección de la codificación y la pregunta "¿qué pasa si no hay HALT?".
+- **Cuándo revisarlo:** si se agrega alguna otra instrucción que tenga que
+  vaciar el pipeline antes de actuar.
+
+### 3.4 Memorias: arreglos inferidos en Verilog, con lectura combinacional
+
+- **Qué se decidió:** la memoria de programa y la de datos se escriben como
+  arreglos de Verilog (`reg [31:0] mem [0:DEPTH-1]`) con **escritura
+  sincrónica y lectura combinacional**. Vivado las arma como RAM distribuida
+  (LUTRAM). **No** se usa el IP Block Memory Generator. El tamaño es un
+  parámetro (`DEPTH`, en palabras de 32 bits). Propuesta: 256 palabras (1 KB)
+  cada una. El valor final se fija con el protocolo, porque define cuántos bits
+  de dirección viajan por la UART.
+
+  | Memoria   | Escritura                                  | Lectura                                  |
+  | --------- | ------------------------------------------ | ---------------------------------------- |
+  | Programa  | Debug Unit (estado CARGA)                  | pipeline (PC, en IF)                     |
+  | Datos     | pipeline (stores, en MEM)                  | pipeline (loads, en MEM) + Debug Unit (volcado) |
+
+- **Alternativa descartada:** IP Block Memory (Block RAM).
+- **Por qué:**
+  - **Se simula con Icarus.** Todos los testbenches corren con `iverilog`, y
+    los modelos de simulación del IP de Xilinx no se simulan fácil ahí. Un
+    arreglo de Verilog se simula en cualquier lado y se puede cargar con
+    `$readmemh` para probar el pipeline sin la UART.
+  - **El pipeline queda como en el libro.** Con lectura combinacional la
+    instrucción sale en IF y el dato en MEM. La Block RAM lee en el flanco (un
+    ciclo de latencia), así que su registro de salida pasa a funcionar como
+    IF/ID (o MEM/WB). Eso complica el stall, el flush, el enable del paso a
+    paso (la BRAM también tendría que congelarse) y el volcado de los latches.
+  - **Son chicas.** Con 256 palabras cada una usan unos cientos de LUTs de las
+    20.800 de la placa (del orden del 1 o 2 %). La Block RAM conviene a partir
+    de varios KB.
+  - La consigna sugiere investigar los IP cores: se evaluó y se descartó por
+    los motivos de arriba.
+- **Cómo accede la Debug Unit (sin muxes):**
+  - **Memoria de programa:** tiene un puerto de escritura propio para la Debug
+    Unit y uno de lectura para el PC. El pipeline nunca la escribe, y la carga
+    se hace con el pipeline detenido, así que no se pisan.
+  - **Memoria de datos:** un puerto de lectura/escritura para MEM y un segundo
+    puerto **solo de lectura** para el volcado. Se prefiere al mux en la
+    dirección porque no hace falta una señal de "modo" y la Debug Unit no puede
+    cambiar lo que ve el pipeline. Es el mismo criterio que el tercer puerto de
+    lectura del banco de registros.
+- **Consecuencias:**
+  - **Sin reset en los arreglos.** Si se limpian con un `for` en el reset,
+    Vivado los arma con flip-flops (8192 por memoria, más los muxes) en vez de
+    LUTRAM. Al configurar la FPGA arrancan en 0. Si hace falta vaciar la
+    memoria al reprogramar, la Debug Unit escribe ceros.
+  - **Memoria de datos en 4 bancos de 1 byte**, con un enable de escritura por
+    byte, así `sb` y `sh` no pisan el resto de la palabra. Recortar y extender
+    el signo de `lb`, `lh`, `lbu` y `lhu` se hace en la etapa MEM, fuera de la
+    memoria.
+  - Las memorias se indexan por palabra: `PC[ADDR+1:2]` en la de programa y
+    `dirección[ADDR+1:2]` en la de datos, donde `dirección[1:0]` elige el byte.
+    Los bits altos se ignoran, así que un PC que pasa del final vuelve al
+    principio (relevante para "¿qué pasa si no hay HALT?").
+- **Cuándo revisarlo:** si las memorias tienen que crecer a varios KB, o si en
+  la Fase 7 la lectura de memoria aparece en el camino crítico. En ese caso,
+  Block RAM con su salida haciendo de latch.
