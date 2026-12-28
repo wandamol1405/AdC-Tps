@@ -20,7 +20,7 @@ Leyenda de responsables: **A** = Wanda · **B** = Melisa · **A+B** = juntas
 
 ## Diagrama en bloques
 
-> Primera versión, para discutir en la Fase 2. GitHub renderiza estos diagramas Mermaid directamente.
+> Segunda versión: incluye las decisiones del issue #32 (saltos en EX, detección de HALT y tipo de memorias, `docs/decisiones.md` §3.2–3.4). Lo que sigue abierto se lista debajo del diagrama del pipeline. GitHub renderiza estos diagramas Mermaid directamente.
 
 ### Sistema completo
 
@@ -60,7 +60,7 @@ flowchart LR
 
 El clock de 100 MHz (o el que salga del Clock Wizard en la Fase 7) llega igual a todos los bloques. El modo paso a paso se resuelve con la señal de **enable**, nunca cortando el clock. El enable tiene que frenar **todo** lo que guarda estado: PC, latches, escritura del banco de registros y escritura de la memoria de datos.
 
-Para el volcado, la Debug Unit lee los 32 registros y la memoria de datos uno por uno: el banco de registros necesita un **tercer puerto de lectura** (o un mux en la dirección de uno de los dos) y la memoria de datos un **segundo puerto** (o un mux), igual que la memoria de programa para la carga.
+Para el volcado, la Debug Unit lee los 32 registros y la memoria de datos uno por uno: el banco de registros tiene un **tercer puerto de lectura** y la memoria de datos un **segundo puerto de lectura**, los dos solo para ella. La memoria de programa tiene un puerto de escritura propio para la carga. No se usan muxes en las direcciones (`docs/decisiones.md` §3.4).
 
 ### Pipeline RISC-V
 
@@ -69,7 +69,7 @@ flowchart LR
     subgraph IF["IF"]
         PCR["PC"]
         ADD4["PC + 4"]
-        IM["Memoria de<br/>programa"]
+        IM["Memoria de programa<br/>(lectura combinacional)"]
         PCMUX["Mux PC"]
         PCMUX --> PCR --> IM
         PCR --> ADD4 --> PCMUX
@@ -89,7 +89,7 @@ flowchart LR
         FMUX["Muxes de<br/>forwarding"]
         ALUC["ALU control"]
         ALU["ALU"]
-        BR["Comparador y destino<br/>de salto (beq, bne, jal, jalr)"]
+        BR["Comparador y destino de salto<br/>(beq, bne, jal, jalr: se resuelven acá)"]
         FMUX --> ALU
         ALUC --> ALU
     end
@@ -97,7 +97,7 @@ flowchart LR
     EXMEM[["EX/MEM"]]
 
     subgraph MEM["MEM"]
-        DM["Memoria de datos<br/>(byte / half / word)"]
+        DM["Memoria de datos<br/>(4 bancos de 1 byte, lectura combinacional)"]
     end
 
     MEMWB[["MEM/WB"]]
@@ -130,25 +130,36 @@ flowchart LR
 
     IFID -. "rs1, rs2" .-> HDU
     IDEX -. "MemRead, rd" .-> HDU
-    HDU -. "stall (load-use)" .-> PCR
-    HDU -. "stall" .-> IFID
+    CU -. "HALT en ID" .-> HDU
+    HDU -. "stall (load-use) o HALT:<br/>PC congelado" .-> PCR
+    HDU -. "stall / burbuja después del HALT" .-> IFID
     HDU -. "burbuja (control = 0)" .-> IDEX
 
     BR -. "destino de salto" .-> PCMUX
     BR -. "flush" .-> IFID
     BR -. "flush" .-> IDEX
+    BR -. "flush (gana sobre stall y HALT)" .-> HDU
+
+    DUP["Debug Unit"]
+    DUP -. "escritura (CARGA)" .-> IM
+    DM -. "2.º puerto de lectura (volcado)" .-> DUP
+    RF -. "3.er puerto de lectura (volcado)" .-> DUP
+    MEMWB -. "o_halt: HALT en WB,<br/>pipeline vacío" .-> DUP
+    HDU -. "halted: HALT aceptado" .-> DUP
 ```
+
+Cambios por el issue #32 (`docs/decisiones.md` §3.2–3.4):
+
+- **Saltos en EX:** `beq`, `bne`, `jal` y `jalr` se resuelven en EX. Si el salto se toma se hace flush de IF/ID e ID/EX: 2 ciclos de penalidad, 0 si no se toma.
+- **HALT:** se reconoce en ID. Si en ese ciclo no hay flush ni stall, el PC se congela e IF/ID carga burbujas. Cuando el HALT llega a MEM/WB el pipeline está vacío y `o_halt` le avisa a la Debug Unit.
+- **Memorias:** arreglos de Verilog con lectura combinacional (RAM distribuida), sin IP Block Memory. La Debug Unit tiene puertos propios: escritura en la de programa y lectura en la de datos y en el banco de registros.
 
 Correcciones respecto de la primera versión del diagrama: el comparador de saltos toma los operandos **después** del forwarding; el dato de store (rs2 forwardeado) y el resultado de la ALU viajan por EX/MEM y MEM/WB sin pasar por la memoria; PC + 4 llega hasta WB para `jal`/`jalr`; las unidades de forwarding y de riesgos muestran de dónde leen; y el stall inserta una burbuja en ID/EX.
 
-Decisiones abiertas que muestra el diagrama (registrar en `docs/decisiones.md`):
+Decisiones que siguen abiertas (registrar en `docs/decisiones.md`). Saltos (incluido el destino de `jalr`, que sale de la ALU con el forwarding ya aplicado), HALT y memorias ya se cerraron en el issue #32:
 
-- **Dónde se resuelven los saltos:** en EX (como está dibujado, penalidad de 2 ciclos) o adelantado a ID (1 ciclo, pero requiere forwarding hacia ID y un stall extra si el operando viene de un load).
 - **Riesgo WB → ID:** el forwarding cubre EX/MEM y MEM/WB, pero una instrucción que lee en ID el registro que se escribe en WB en el mismo ciclo lee el valor viejo. Resolverlo con bypass interno en el banco de registros (si se escribe y se lee el mismo registro, sale el dato nuevo) o escribiendo en el flanco de bajada.
 - **Operandos de la ALU:** además del forwarding, hace falta un mux para elegir rs2 o inmediato, y otro para rs1 o PC (`auipc`, y `lui` con 0 + inmediato).
-- **`jalr`:** el destino es `(rs1 + imm)` con el bit 0 en 0, así que pasa por el forwarding igual que la ALU.
-- **Cómo se detecta HALT:** al decodificarse en ID o al llegar a WB. Para que el pipeline quede vacío al terminar conviene frenar el PC al ver HALT y esperar a que llegue a WB.
-- **Memorias:** IP Block Memory de Vivado o registros inferidos. Las Block RAM tienen lectura sincrónica (un ciclo de latencia), lo que cambia en qué etapa sale el dato. La memoria de programa necesita un segundo puerto (o un mux) para que la Debug Unit la escriba, y la de datos uno para que la lea.
 
 ### Modelo de control: comando → respuesta (decisión tomada)
 
@@ -178,8 +189,8 @@ stateDiagram-v2
     CARGA --> IDLE: programa completo<br/>(reset del pipeline + ACK)
 
     IDLE --> CONTINUO: comando ejecutar
-    CONTINUO --> VACIADO: HALT detectado
-    VACIADO --> VOLCADO: pipeline vacío
+    CONTINUO --> VACIADO: halted = 1<br/>(HALT aceptado en ID)
+    VACIADO --> VOLCADO: o_halt = 1<br/>(HALT en WB, pipeline vacío)
 
     IDLE --> PASO: comando paso
     PASO --> VOLCADO: 1 ciclo ejecutado<br/>(enable = 1 durante un ciclo)
@@ -254,7 +265,7 @@ Objetivo: decidir, módulo por módulo, si se reutiliza tal cual, se adapta o se
 
 > Referencia: [guía de instrucciones y componentes del datapath](docs/guia-instrucciones-datapath.md) (señales de control por instrucción, qué registros lee cada una para forwarding y riesgos).
 
-- [ ] **A+B** Cerrar el diagrama en bloques de arriba (decisiones abiertas incluidas)
+- [x] **A+B** Cerrar el diagrama en bloques de arriba: saltos en EX, HALT detectado en ID y terminado en WB, memorias inferidas (`docs/decisiones.md` §3.2–3.4, issue #32)
 - [ ] **A+B** Definir contenido de cada latch (IF/ID, ID/EX, EX/MEM, MEM/WB)
 - [ ] **A+B** Estrategia de riesgos: forwarding, detección de load-use (stall), saltos (flush) y riesgo WB → ID en el banco de registros
 - [ ] **A+B** Documentar en `docs/decisiones.md` el paso del modelo "a demanda" del TP2 al modelo comando → respuesta (ver sección de arriba)
@@ -270,7 +281,7 @@ Objetivo: decidir, módulo por módulo, si se reutiliza tal cual, se adapta o se
 
 Cada módulo con su testbench antes de integrar.
 
-- [ ] **A** IF: PC, memoria de programa (evaluar IP Block Memory), sumador PC+4
+- [ ] **A** IF: PC, memoria de programa (arreglo inferido con lectura combinacional y puerto de escritura para la Debug Unit, `decisiones.md` §3.4), sumador PC+4
 - [ ] **A** ID: banco de registros (x0 siempre en 0, bypass WB → ID, puerto de lectura para la Debug Unit), unidad de control, generador de inmediatos (I, S, B, U, J)
 - [ ] **B** EX: ALU adaptada (Fase 1), ALU control, muxes de operandos (rs1/PC, rs2/inmediato), comparador y destino de saltos (incluido `jalr` con bit 0 en 0)
 - [ ] **B** MEM: memoria de datos con accesos byte/half/word (sb, sh, sw, lb, lh, lw, lbu, lhu) y puerto de lectura para la Debug Unit
