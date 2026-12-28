@@ -6,6 +6,7 @@
 
 > Plan de trabajo, diagramas y dependencias entre issues: [`PLAN.md`](PLAN.md).
 > Decisiones de diseño: [`docs/decisiones.md`](docs/decisiones.md) · Protocolo UART: [`docs/protocolo.md`](docs/protocolo.md).
+> Guía de instrucciones y componentes del datapath: [`docs/guia-instrucciones-datapath.md`](docs/guia-instrucciones-datapath.md).
 
 ---
 
